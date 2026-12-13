@@ -19,6 +19,7 @@ export default function RootLayout({
         <link rel="manifest" href="/pak-explorer-web/manifest.json" />
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        {/* eslint-disable-next-line @next/next/no-page-custom-font -- Keep runtime Google Fonts loading so production builds do not need network access. */}
         <link
           href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700&display=swap"
           rel="stylesheet"

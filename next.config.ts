@@ -5,9 +5,6 @@ const nextConfig: NextConfig = {
   output: 'export',
   basePath: '/pak-explorer-web',
   trailingSlash: true,
-  typescript: {
-    ignoreBuildErrors: true,
-  },
   eslint: {
     ignoreDuringBuilds: true,
   },

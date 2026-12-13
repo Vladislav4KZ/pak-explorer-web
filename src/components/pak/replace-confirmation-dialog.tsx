@@ -77,7 +77,7 @@ export function ReplaceConfirmationDialog({ conflict, onResolve, remainingCount 
                 <DialogHeader>
                     <DialogTitle>File Conflict</DialogTitle>
                     <DialogDescription>
-                        A file named "{conflict.newFile.path}" already exists in the archive. Do you want to replace it?
+                        A file named &quot;{conflict.newFile.path}&quot; already exists in the archive. Do you want to replace it?
                     </DialogDescription>
                 </DialogHeader>
                 <div className="py-4 overflow-x-auto">

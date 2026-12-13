@@ -2,12 +2,12 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Box, UploadCloud, PlusCircle, FolderOpen, Menu, Loader2, MoreVertical, FileArchive, FolderPlus, FolderSymlink } from 'lucide-react';
+import { Box, UploadCloud, PlusCircle, FolderOpen, Menu, Loader2, MoreVertical, FileArchive } from 'lucide-react';
 import { FileDropzone } from '@/components/pak/file-dropzone';
 import { PreviewPane } from '@/components/pak/preview-pane';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
-import { parsePak, createPak, buildFileTree as buildFileTreeUtil, parseZip, createZip } from '@/lib/pak-parser';
+import { parsePak, createPak, buildFileTree as buildFileTreeUtil, parseZip, createZip, normalizeArchivePath } from '@/lib/pak-parser';
 import type { PakFileEntry, FileTree as FileTreeType, ArchiveType, ClipboardItem, ConflictFile } from '@/types';
 import {
   AlertDialog,
@@ -42,9 +42,22 @@ type PendingAction = {
 
 type ReplaceAllStrategy = 'replace' | 'skip' | null;
 
-const isArchiveFile = (fileName: string): boolean => {
-    return /\.(pak|pk3|zip)$/i.test(fileName);
-}
+const isArchiveFile = (fileName: string): boolean => /\.(pak|pk3|zip)$/i.test(fileName);
+
+const logicalEntryPath = (entry: PakFileEntry): string => entry.isDirectory
+  ? entry.path.replace(/\/\.placeholder$/, '')
+  : entry.path;
+
+const hasArchivePathConflict = (entries: PakFileEntry[], candidatePath: string, ignoredPrefix?: string): boolean => {
+  const candidate = candidatePath.toLowerCase();
+  const ignored = ignoredPrefix?.toLowerCase();
+  return entries.some(entry => {
+    const existingPath = logicalEntryPath(entry);
+    const existing = existingPath.toLowerCase();
+    if (ignored && (existing === ignored || existing.startsWith(`${ignored}/`))) return false;
+    return existing === candidate || existing.startsWith(`${candidate}/`) || (!entry.isDirectory && candidate.startsWith(`${existing}/`));
+  });
+};
 
 
 async function* getFilesFromEntry(entry: FileSystemEntry): AsyncGenerator<{file: File, path: string}> {
@@ -74,7 +87,6 @@ export default function Home() {
   const [appState, setAppState] = useState<AppState>('empty');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
-  const [archiveType, setArchiveType] = useState<ArchiveType>('pak');
   const [pakName, setPakName] = useState('new.pak');
   const [isRenamingPak, setIsRenamingPak] = useState(false);
   const [pakEntries, setPakEntries] = useState<PakFileEntry[]>([]);
@@ -127,7 +139,6 @@ export default function Home() {
   
   const resetStateForNewArchive = useCallback(async (type: ArchiveType = 'pk3'): Promise<void> => {
     return new Promise(resolve => {
-        setArchiveType(type);
         const newName = type === 'pak' ? 'new.pak' : 'new.pk3';
         setPakName(newName);
         const initialEntries: PakFileEntry[] = [];
@@ -146,7 +157,6 @@ export default function Home() {
   const handleFileLoad = useCallback(
     async (file: File) => {
       setIsLoadingFile(true);
-      setPakName(file.name);
       try {
         const buffer = await file.arrayBuffer();
         const fileExt = file.name.split('.').pop()?.toLowerCase();
@@ -154,20 +164,19 @@ export default function Home() {
         
         if (fileExt === 'pk3' || fileExt === 'zip') {
           entries = await parseZip(buffer);
-          setArchiveType('pk3');
           toast({
             title: 'PK3/ZIP file loaded',
             description: `${file.name} successfully parsed with ${entries.length} file(s).`,
           });
         } else {
           entries = await parsePak(buffer);
-          setArchiveType('pak');
            toast({
             title: 'PAK file loaded',
             description: `${file.name} successfully parsed with ${entries.length} file(s).`,
           });
         }
         
+        setPakName(file.name);
         updateEntries(entries, true);
         setSelectedFile(null);
         setAppState('loaded');
@@ -198,11 +207,17 @@ export default function Home() {
 
   const handleSave = useCallback(async (type: ArchiveType, options?: SaveOptions) => {
     setIsSaveDialogOpen(false);
-    if (pakEntries.length === 0) {
+    const filesToSave = pakEntries.filter(entry => !entry.isDirectory);
+    const compatibleFileCount = type === 'pk3'
+      ? filesToSave.filter(entry => entry.size > 0).length
+      : filesToSave.length;
+    if (compatibleFileCount === 0) {
       toast({
         variant: 'destructive',
         title: 'Cannot save',
-        description: 'No files to save in the archive.',
+        description: type === 'pk3'
+          ? 'Xash3D FWGS ignores PK3 archives without non-empty files.'
+          : 'Xash3D FWGS ignores PAK archives without directory entries.',
       });
       return;
     }
@@ -220,16 +235,18 @@ export default function Home() {
       }
       
       const blob = new Blob([archiveBuffer], { type: 'application/octet-stream' });
+      const objectUrl = URL.createObjectURL(blob);
       const link = document.createElement('a');
-      link.href = URL.createObjectURL(blob);
+      link.href = objectUrl;
       link.download = downloadName;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
       setIsDirty(false);
       toast({
         title: `${type.toUpperCase()} Saved`,
-        description: `${link.download} has been saved successfully.`,
+        description: `${link.download} has been saved successfully.${type === 'pak' && pakEntries.some(entry => entry.isDirectory) ? ' Empty directories cannot be stored in PAK and were omitted.' : ''}${type === 'pk3' && pakEntries.some(entry => !entry.isDirectory && entry.size === 0) ? ' Xash3D FWGS ignores zero-length PK3 entries.' : ''}`,
       });
     } catch (error) {
       console.error(error);
@@ -251,16 +268,36 @@ export default function Home() {
     useEffect(() => {
         if (pendingFilesToAdd.length === 0) return;
 
-        const existingPaths = new Map(pakEntries.map(e => [e.path, e]));
+        const existingPaths = new Map(pakEntries.filter(entry => !entry.isDirectory).map(entry => [logicalEntryPath(entry).toLowerCase(), entry]));
+        const incomingPaths = new Set<string>();
         const newFiles: PakFileEntry[] = [];
         const conflicts: ConflictFile[] = [];
 
         for (const newEntry of pendingFilesToAdd) {
-            if (existingPaths.has(newEntry.path)) {
-                conflicts.push({ newFile: newEntry, existingFile: existingPaths.get(newEntry.path)! });
-            } else {
-                newFiles.push(newEntry);
+            let normalizedPath: string;
+            try {
+                normalizedPath = normalizeArchivePath(newEntry.path);
+            } catch (error) {
+                toast({ variant: 'destructive', title: 'Invalid file path', description: error instanceof Error ? error.message : 'The path is invalid.' });
+                continue;
             }
+            const key = normalizedPath.toLowerCase();
+            const existing = existingPaths.get(key);
+            if (existing) {
+                conflicts.push({ newFile: { ...newEntry, path: normalizedPath }, existingFile: existing });
+                continue;
+            }
+            if (incomingPaths.has(key)) {
+                toast({ variant: 'destructive', title: 'Duplicate file', description: `The batch contains more than one entry named "${normalizedPath}".` });
+                continue;
+            }
+            const normalizedEntry = { ...newEntry, path: normalizedPath };
+            if (hasArchivePathConflict([...pakEntries, ...newFiles], normalizedPath)) {
+                toast({ variant: 'destructive', title: 'Path conflict', description: `"${normalizedPath}" conflicts with an existing file or directory.` });
+                continue;
+            }
+            incomingPaths.add(key);
+            newFiles.push(normalizedEntry);
         }
         
         if (conflicts.length > 0) {
@@ -269,7 +306,9 @@ export default function Home() {
         }
         
         if (newFiles.length > 0) {
-            updateEntries([...pakEntries, ...newFiles]);
+            const addedPaths = newFiles.map(entry => entry.path.toLowerCase());
+            const retainedEntries = pakEntries.filter(entry => !entry.isDirectory || !addedPaths.some(filePath => filePath.startsWith(`${logicalEntryPath(entry).toLowerCase()}/`)));
+            updateEntries([...retainedEntries, ...newFiles]);
             toast({
                 title: `${newFiles.length} file(s) added`,
                 description: "New files were added to the archive."
@@ -280,31 +319,16 @@ export default function Home() {
     }, [pendingFilesToAdd, pakEntries, updateEntries, toast]);
 
 
-  const handleAddNewFile = useCallback(
-    (name: string, data: ArrayBuffer) => {
-      const normalizedName = name.replace(/\\/g, '/');
-      const newEntry: PakFileEntry = {
-        name: normalizedName.split('/').pop() || '',
-        path: normalizedName,
-        data,
-        size: data.byteLength,
-        offset: 0, // Offset will be recalculated on save
-      };
-
-     addBatchEntries([newEntry]);
-    },
-    [addBatchEntries]
-  );
-  
   const handleAddDroppedFile = useCallback(async (file: File, destPath?: string): Promise<PakFileEntry | null> => {
     if (isArchiveFile(file.name)) {
-        toast({
-            variant: 'destructive',
-            title: 'Action blocked',
-            description: 'The archive should not contain other archives.'
-        });
-        return null;
+      toast({
+        variant: 'destructive',
+        title: 'Action blocked',
+        description: 'The archive should not contain other archives.',
+      });
+      return null;
     }
+
     const path = destPath ? `${destPath}/${file.name}` : file.name;
     const data = await file.arrayBuffer();
     
@@ -319,19 +343,18 @@ export default function Home() {
 
   const handleAddDroppedFolder = useCallback(async (entry: FileSystemEntry, destPath?: string): Promise<PakFileEntry[]> => {
       const newEntries: PakFileEntry[] = [];
-      
-      // Pre-scan for archives
-      for await (const {file} of getFilesFromEntry(entry)) {
+
+      for await (const { file } of getFilesFromEntry(entry)) {
           if (isArchiveFile(file.name)) {
               toast({
                   variant: 'destructive',
                   title: 'Action blocked',
-                  description: 'The archive should not contain other archives.'
+                  description: 'The archive should not contain other archives.',
               });
               return [];
           }
       }
-
+      
       for await (const {file, path: relativePath} of getFilesFromEntry(entry)) {
           const newPath = destPath ? `${destPath}/${relativePath}` : relativePath;
           const data = await file.arrayBuffer();
@@ -351,7 +374,7 @@ export default function Home() {
 
     for (const entry of entries) {
       if (entry.isFile) {
-        const file = await new Promise<File>(res => (entry as FileSystemFileEntry).file(res));
+        const file = await new Promise<File>((resolve, reject) => (entry as FileSystemFileEntry).file(resolve, reject));
         if (isArchiveFile(file.name)) {
           toast({ variant: 'destructive', title: 'Action blocked', description: 'The archive should not contain other archives.' });
           return;
@@ -402,13 +425,17 @@ export default function Home() {
 
 
   const handleAddNewFolder = useCallback((folderPath: string) => {
-      const normalizedPath = folderPath.replace(/\\/g, '/').replace(/\/$/, '');
+      let normalizedPath: string;
+      try {
+          normalizedPath = normalizeArchivePath(folderPath, true);
+      } catch (error) {
+          toast({ variant: 'destructive', title: 'Invalid folder path', description: error instanceof Error ? error.message : 'The path is invalid.' });
+          return;
+      }
       if (!normalizedPath) return;
 
       const placeholderPath = `${normalizedPath}/.placeholder`;
-
-      const existingIndex = pakEntries.findIndex((e) => e.path.startsWith(normalizedPath + '/'));
-      if(existingIndex > -1) {
+      if (hasArchivePathConflict(pakEntries, normalizedPath)) {
           toast({
               variant: 'destructive',
               title: 'Folder exists',
@@ -424,6 +451,7 @@ export default function Home() {
           data: new ArrayBuffer(0),
           size: 0,
           offset: 0,
+          isDirectory: true,
       };
 
       updateEntries([...pakEntries, placeholderEntry]);
@@ -438,12 +466,14 @@ export default function Home() {
 
   const handleExtractFile = (file: PakFileEntry) => {
     const blob = new Blob([file.data], { type: 'application/octet-stream' });
+    const objectUrl = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
+    link.href = objectUrl;
     link.download = file.name;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
   };
 
   const handleMove = useCallback((sourcePath: string, destPath: string) => {
@@ -456,8 +486,9 @@ export default function Home() {
         return;
     }
 
-    // Check if destination exists
-    const destinationExists = pakEntries.some(e => e.path === newBasePath || e.path.startsWith(`${newBasePath}/`));
+    // Check case-insensitive path and file/directory-prefix collisions.
+    if (newBasePath === sourcePath) return;
+    const destinationExists = hasArchivePathConflict(pakEntries, newBasePath, sourcePath);
     if (destinationExists) {
         toast({ variant: 'destructive', title: 'Error', description: `An item named "${sourceName}" already exists in "${destPath || 'root'}".`});
         return;
@@ -481,7 +512,7 @@ export default function Home() {
         });
     }
     updateEntries(updatedEntries);
-    if (selectedFile?.path.startsWith(sourcePath)) {
+    if (selectedFile && (selectedFile.path === sourcePath || selectedFile.path.startsWith(`${sourcePath}/`))) {
         setSelectedFile(null);
     }
     toast({ title: 'Moved', description: `Moved "${sourceName}" to "${destPath || 'root'}".` });
@@ -493,7 +524,33 @@ export default function Home() {
       return;
     }
     
+    let normalizedNewPath: string;
+    try {
+      normalizedNewPath = normalizeArchivePath(newPath);
+    } catch (error) {
+      toast({ variant: 'destructive', title: 'Invalid name', description: error instanceof Error ? error.message : 'The path is invalid.' });
+      setRenamingPath(null);
+      return;
+    }
     const isFolderRename = !pakEntries.some(e => e.path === oldPath);
+    if (isFolderRename && normalizedNewPath.toLowerCase().startsWith(`${oldPath.toLowerCase()}/`)) {
+      toast({ variant: 'destructive', title: 'Invalid name', description: 'A folder cannot be renamed into itself.' });
+      setRenamingPath(null);
+      return;
+    }
+    const oldPrefix = `${oldPath}/`;
+    const hasConflict = pakEntries.some(entry => {
+      if (entry.path === oldPath || entry.path.startsWith(oldPrefix)) return false;
+      const existing = logicalEntryPath(entry).toLowerCase();
+      const target = normalizedNewPath.toLowerCase();
+      return existing === target || existing.startsWith(target + '/') || (!entry.isDirectory && target.startsWith(existing + '/'));
+    });
+    if (hasConflict) {
+      toast({ variant: 'destructive', title: 'Name already exists', description: `An item conflicts with "${normalizedNewPath}".` });
+      setRenamingPath(null);
+      return;
+    }
+    newPath = normalizedNewPath;
     let updatedEntries;
     
     if (isFolderRename) {
@@ -516,7 +573,7 @@ export default function Home() {
 
     updateEntries(updatedEntries);
 
-    if (selectedFile && selectedFile.path.startsWith(oldPath)) {
+    if (selectedFile && (selectedFile.path === oldPath || selectedFile.path.startsWith(`${oldPath}/`))) {
         const newSelectedPath = selectedFile.path.replace(oldPath, newPath);
         const newSelectedFile = updatedEntries.find(e => e.path === newSelectedPath);
         setSelectedFile(newSelectedFile || null);
@@ -538,7 +595,7 @@ export default function Home() {
     
     updateEntries(updatedEntries);
 
-    if (selectedFile && selectedFile.path.startsWith(deletingPath)) {
+    if (selectedFile && (selectedFile.path === deletingPath || (deletingType === 'folder' && selectedFile.path.startsWith(`${deletingPath}/`)))) {
       setSelectedFile(null);
     }
 
@@ -577,8 +634,8 @@ export default function Home() {
       return;
     }
     
-    let entriesToAdd: PakFileEntry[] = [];
-    let entriesToRemove: string[] = [];
+    const entriesToAdd: PakFileEntry[] = [];
+    const entriesToRemove: string[] = [];
 
     if (itemType === 'folder') {
       pakEntries.forEach(entry => {
@@ -596,8 +653,16 @@ export default function Home() {
       }
     }
     
-    // Check for conflicts
-    const conflict = entriesToAdd.some(add => pakEntries.some(existing => existing.path === add.path));
+    // Check case-insensitive collisions against the resulting archive and within the batch.
+    const entriesAfterCut = type === 'cut' ? pakEntries.filter(entry => !entriesToRemove.includes(entry.path)) : pakEntries;
+    const batchPaths = new Set<string>();
+    const duplicateInBatch = entriesToAdd.some(entry => {
+      const key = entry.path.toLowerCase();
+      if (batchPaths.has(key)) return true;
+      batchPaths.add(key);
+      return false;
+    });
+    const conflict = duplicateInBatch || entriesToAdd.some(add => hasArchivePathConflict(entriesAfterCut, add.path));
     if (conflict) {
       toast({ variant: 'destructive', title: 'Error', description: `An item named "${sourceName}" already exists in "${destPath}".` });
       return;
@@ -619,19 +684,16 @@ export default function Home() {
       const files = Array.from(event.target.files);
       let newEntries: PakFileEntry[] = [];
 
-      // Check for archives before adding
-      for (const file of files) {
-          if (isArchiveFile(file.name)) {
-              toast({
-                  variant: 'destructive',
-                  title: 'Action blocked',
-                  description: 'The archive should not contain other archives.'
-              });
-              event.target.value = '';
-              return;
-          }
+      if (files.some(file => isArchiveFile(file.name))) {
+        toast({
+          variant: 'destructive',
+          title: 'Action blocked',
+          description: 'The archive should not contain other archives.',
+        });
+        event.target.value = '';
+        return;
       }
-      
+
       const entryPromises = files.map(async (file) => {
           const path = file.name;
           const data = await file.arrayBuffer();
@@ -656,22 +718,18 @@ export default function Home() {
         const files = Array.from(event.target.files);
         let newEntries: PakFileEntry[] = [];
 
-        // Check for archives before adding
-        for (const file of files) {
-            const path = (file as any).webkitRelativePath || file.name;
-            if (isArchiveFile(path)) {
-                toast({
-                    variant: 'destructive',
-                    title: 'Action blocked',
-                    description: 'The archive should not contain other archives.'
-                });
-                event.target.value = '';
-                return;
-            }
+        if (files.some(file => isArchiveFile(file.webkitRelativePath || file.name))) {
+            toast({
+                variant: 'destructive',
+                title: 'Action blocked',
+                description: 'The archive should not contain other archives.',
+            });
+            event.target.value = '';
+            return;
         }
-        
+
         const entryPromises = files.map(async (file) => {
-            const path = (file as any).webkitRelativePath || file.name;
+            const path = file.webkitRelativePath || file.name;
             const data = await file.arrayBuffer();
             return {
                 name: path.split('/').pop() || '',
@@ -707,10 +765,10 @@ export default function Home() {
 
   const handleUnsavedDialogAction = async (action: 'save-pak' | 'save-pk3' | 'dont-save') => {
     if (action === 'save-pak') {
-        setPendingAction(null); // Close dialog
+        // Keep pendingAction until saving succeeds; the effect below resumes it.
         await handleSave('pak');
     } else if (action === 'save-pk3') {
-        setPendingAction(null); // Close dialog
+        // Keep pendingAction while the Save As dialog is open.
         handleSaveClick('pk3');
     } else if (action === 'dont-save') {
         if (pendingAction?.type === 'open_file') {
@@ -722,30 +780,14 @@ export default function Home() {
     }
   };
   
-  const handleFileDropOnEmpty = async (file: File) => {
-      const isDroppingArchive = isArchiveFile(file.name);
-      if (isDroppingArchive) {
-        if (isDirty) {
-          setPendingAction({ type: 'open_file', file });
-        } else {
-          handleFileLoad(file);
-        }
-      } else {
-        await resetStateForNewArchive('pk3');
-        const data = await file.arrayBuffer();
-        handleAddNewFile(file.name, data);
-      }
-    };
-
     const processConflictQueue = useCallback(() => {
         if (conflictFiles.length === 0) {
             setReplaceAllStrategy(null); // Clear strategy when queue is done
             return;
         }
 
-        const currentConflict = conflictFiles[0];
         let filesToReplace: PakFileEntry[] = [];
-        let filesToKeep: PakFileEntry[] = [...pakEntries];
+        const filesToKeep: PakFileEntry[] = [...pakEntries];
         let remainingConflicts = [...conflictFiles];
 
         if (replaceAllStrategy) {
@@ -760,18 +802,20 @@ export default function Home() {
         }
         
         if (filesToReplace.length > 0) {
-            const pathsToReplace = new Set(filesToReplace.map(f => f.path));
+            const pathsToReplace = new Set(filesToReplace.map(f => f.path.toLowerCase()));
             const newPakEntries = [
-                ...filesToKeep.filter(f => !pathsToReplace.has(f.path)),
+                ...filesToKeep.filter(f => f.isDirectory || !pathsToReplace.has(f.path.toLowerCase())),
                 ...filesToReplace
             ];
             updateEntries(newPakEntries);
+            const selectedReplacement = filesToReplace.find(file => selectedFile && file.path.toLowerCase() === selectedFile.path.toLowerCase());
+            if (selectedReplacement) setSelectedFile(selectedReplacement);
             toast({ title: 'Files Replaced', description: `${filesToReplace.length} file(s) have been updated.` });
         }
 
         setConflictFiles(remainingConflicts);
 
-    }, [conflictFiles, replaceAllStrategy, pakEntries, updateEntries, toast]);
+    }, [conflictFiles, replaceAllStrategy, pakEntries, selectedFile, updateEntries, toast]);
 
     useEffect(() => {
         // Automatically process the queue if a "replace all" or "skip all" strategy is set
@@ -793,11 +837,13 @@ export default function Home() {
         const [currentConflict, ...remaining] = conflictFiles;
         
         if (action === 'replace') {
+            const replacementPath = currentConflict.newFile.path.toLowerCase();
             const newPakEntries = [
-                ...pakEntries.filter(f => f.path !== currentConflict.newFile.path),
+                ...pakEntries.filter(f => f.isDirectory || f.path.toLowerCase() !== replacementPath),
                 currentConflict.newFile
             ];
             updateEntries(newPakEntries);
+            if (selectedFile && selectedFile.path.toLowerCase() === replacementPath) setSelectedFile(currentConflict.newFile);
             toast({ title: 'File Replaced', description: `"${currentConflict.newFile.path}" has been updated.` });
         }
         
@@ -862,9 +908,8 @@ export default function Home() {
         type="file" 
         className="hidden" 
         onChange={handleAddFolderInput} 
-        // @ts-ignore
-        webkitdirectory="true" 
-        directory="true" 
+        webkitdirectory="true"
+        directory="true"
         multiple
       />
       <input ref={openFileInputRef} type="file" className="hidden" onChange={handleOpenFileInput} accept=".pak,.pk3,.zip" />
@@ -905,7 +950,7 @@ export default function Home() {
           <AlertDialogHeader>
             <AlertDialogTitle>Are you sure?</AlertDialogTitle>
             <AlertDialogDescription>
-              This will permanently delete "{deletingPath}"{deletingType === 'folder' && ' and all its contents'}. This action cannot be undone.
+              This will permanently delete &quot;{deletingPath}&quot;{deletingType === 'folder' && ' and all its contents'}. This action cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -916,7 +961,7 @@ export default function Home() {
       </AlertDialog>
 
       <UnsavedChangesDialog 
-        isOpen={!!pendingAction && isDirty}
+        isOpen={!!pendingAction && isDirty && !isSaveDialogOpen && !isSaving}
         onAction={handleUnsavedDialogAction}
         onCancel={() => setPendingAction(null)}
       />
@@ -1034,6 +1079,7 @@ export default function Home() {
             <section className="flex-1 flex flex-col overflow-y-auto">
               <PreviewPane
                 file={selectedFile}
+                archiveEntries={pakEntries}
                 onExtract={handleExtractFile}
                 key={selectedFile?.path}
               />

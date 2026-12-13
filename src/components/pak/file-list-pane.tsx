@@ -5,13 +5,12 @@ import { FileTree } from '@/components/pak/file-tree';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ScrollArea, ScrollBar } from '@/components/ui/scroll-area';
-import { Check, ClipboardPaste, FolderPlus, Pencil, PlusCircle, X, FolderSymlink, ChevronDown, Plus } from 'lucide-react';
+import { Check, ClipboardPaste, FolderPlus, Pencil, PlusCircle, X, FolderSymlink } from 'lucide-react';
 import type { PakFileEntry, FileTree as FileTreeType, ClipboardItem } from '@/types';
 import { useState } from 'react';
 import { cn } from '@/lib/utils';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu';
 
 interface FileListPaneProps {
   pakName: string;
@@ -194,7 +193,7 @@ export function FileListPane({
           </div>
         )}
         <p className="text-sm text-muted-foreground">
-          {pakEntries.filter((e) => e.name !== '.placeholder').length} items
+          {pakEntries.filter((e) => !e.isDirectory).length} items
         </p>
       </div>
       <div className="shrink-0 space-y-2 p-2 border-b">

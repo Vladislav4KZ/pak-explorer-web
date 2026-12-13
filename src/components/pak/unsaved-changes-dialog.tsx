@@ -26,7 +26,7 @@ export function UnsavedChangesDialog({ isOpen, onAction, onCancel }: UnsavedChan
         <AlertDialogHeader>
           <AlertDialogTitle>You have unsaved changes</AlertDialogTitle>
           <AlertDialogDescription>
-            Do you want to save your changes before continuing? If you don't save,
+            Do you want to save your changes before continuing? If you don&apos;t save,
             your changes will be lost.
           </AlertDialogDescription>
         </AlertDialogHeader>
@@ -36,7 +36,7 @@ export function UnsavedChangesDialog({ isOpen, onAction, onCancel }: UnsavedChan
                 Cancel
             </Button>
             <Button variant="destructive" onClick={() => onAction('dont-save')} className="sm:w-auto w-full">
-                Don't Save
+                Don&apos;t Save
             </Button>
             <Button onClick={() => onAction('save-pk3')} className="sm:w-auto w-full">Save as PK3</Button>
             <Button onClick={() => onAction('save-pak')} className="sm:w-auto w-full">Save as PAK</Button>

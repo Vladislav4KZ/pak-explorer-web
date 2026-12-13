@@ -52,14 +52,14 @@ export function SaveDialog({
           <DialogHeader>
             <DialogTitle>Save PK3 Archive</DialogTitle>
             <DialogDescription>
-              Choose compression settings for "{fileName.replace(/\.(pak|pk3|zip)$/i, '')}.pk3".
+              Choose compression settings for &quot;{fileName.replace(/\.(pak|pk3|zip)$/i, '')}.pk3&quot;.
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-6 py-6">
             <div className="grid gap-2">
                 <div className='flex justify-between items-baseline'>
                     <Label htmlFor="compression">Compression Level</Label>
-                    <span className='text-sm text-muted-foreground'>{compressionLabels[compressionLevel]}</span>
+                    <span className='text-sm text-muted-foreground'>{compressionLabels[compressionLevel] ?? `Level ${compressionLevel}`}</span>
                 </div>
               <Slider 
                 id="compression"

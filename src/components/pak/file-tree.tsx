@@ -235,7 +235,7 @@ const FileTreeItem = ({
     onDrop: handleDrop,
   };
 
-  if (node.name === '.placeholder') {
+  if (node.file?.isDirectory) {
       return null;
   }
 
@@ -276,7 +276,7 @@ const FileTreeItem = ({
       </div>
   );
   
-  const handleMenuButtonPointerDown = (e: React.PointerEvent) => {
+  const handleMenuButtonPointerDown = () => {
     if (renamingPath && renamingPath !== node.path) {
         activeRenameSubmitRef.current?.();
     } else if (isRenaming) {
@@ -284,11 +284,6 @@ const FileTreeItem = ({
     }
   };
   
-  const handleRenameRequest = (e: React.SyntheticEvent) => {
-      e.preventDefault();
-      onRenameStart(node.path);
-  }
-
   const actionsMenu = (
     <DropdownMenu>
         <DropdownMenuTrigger asChild>
